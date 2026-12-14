@@ -16,7 +16,8 @@ internal static partial class NativeInstall
 {
     internal static bool IsMaintenanceCommand(string mode)
     {
-        return mode == "--upgrade-unsigned" || mode == "--recover-unsigned" || mode == "--uninstall-preserve-data";
+        return mode == "--upgrade-unsigned" || mode == "--recover-unsigned" ||
+            mode == "--uninstall-preserve-data" || mode == "--uninstall-remove-data";
     }
 
     private static string QuotePath(string path) { return "\"" + path + "\""; }
@@ -338,7 +339,7 @@ internal static partial class NativeInstall
         }
     }
 
-    private static int ContinueUninstall(string name, string target, string data, string codeRoot, string marker)
+    private static int ContinueUninstall(string name, string target, string data, string codeRoot, string dataRoot, string marker, bool removeData)
     {
         string transaction = Path.Combine(codeRoot, ReadMaintenanceId(marker));
         PlainParents(transaction);
@@ -374,17 +375,63 @@ internal static partial class NativeInstall
             VerifyPlainProgramTree(removed);
             Directory.Delete(removed, true);
         }
+        RemoveUninstallRegistration();
         File.Delete(marker);
-        Report(7);
-        Console.WriteLine("Native application uninstalled. Family data retained at " + data);
+        if (removeData)
+        {
+            VerifyPlainProgramTree(data);
+            Directory.Delete(data, true);
+            if (Exists(codeRoot)) { PlainParents(codeRoot); Directory.Delete(codeRoot, true); }
+            Console.WriteLine("Native application and family data removed.");
+            ScheduleDirectoryRemoval(dataRoot);
+            string program = Path.GetDirectoryName(target);
+            string logRoot = Path.Combine(program, name + "-installer-logs");
+            if (Exists(logRoot)) ScheduleDirectoryRemoval(logRoot);
+            string lockPath = Path.Combine(program, name + ".install.lock");
+            if (Exists(lockPath)) ScheduleFileRemoval(lockPath);
+        }
+        else
+        {
+            Report(7);
+            Console.WriteLine("Native application uninstalled. Family data retained at " + data);
+        }
         return 0;
     }
 
-    private static int Maintain(string mode, string program, string common, string name)
+    private static int PurgeRetainedData(string program, string common, string name)
+    {
+        string target = Path.Combine(program, name), data = Path.Combine(common, name);
+        string codeRoot = Path.Combine(program, name + "-maintenance"), dataRoot = Path.Combine(common, name + "-maintenance");
+        if (Exists(target) || GetServiceExists(name)) throw new IOException("Complete the normal uninstall before removing retained family data");
+        AdministrativeRoot(codeRoot);
+        AdministrativeRoot(dataRoot);
+        if (Exists(data)) { PlainParents(data); VerifyPlainProgramTree(data); Directory.Delete(data, true); }
+        RemoveUninstallRegistration();
+        if (Exists(codeRoot)) { PlainParents(codeRoot); Directory.Delete(codeRoot, true); }
+        Console.WriteLine("Retained family data removed.");
+        ScheduleDirectoryRemoval(dataRoot);
+        string logRoot = Path.Combine(program, name + "-installer-logs");
+        if (Exists(logRoot)) ScheduleDirectoryRemoval(logRoot);
+        string lockPath = Path.Combine(program, name + ".install.lock");
+        if (Exists(lockPath)) ScheduleFileRemoval(lockPath);
+        return 0;
+    }
+
+    private static bool GetServiceExists(string name)
+    {
+        using (var service = new ServiceController(name))
+        {
+            try { service.Refresh(); return true; }
+            catch (InvalidOperationException) { return false; }
+        }
+    }
+
+    private static int Maintain(string mode, string program, string common, string name, bool removeData)
     {
         string target = Path.Combine(program, name), data = Path.Combine(common, name);
         string codeRoot = Path.Combine(program, name + "-maintenance"), dataRoot = Path.Combine(common, name + "-maintenance");
         AdministrativeRoot(codeRoot);
+        if (removeData && !Exists(target) && !GetServiceExists(name)) return PurgeRetainedData(program, common, name);
         string active = Path.Combine(codeRoot, "active");
         string uninstall = Path.Combine(codeRoot, "uninstall");
         if (mode == "--recover-unsigned")
@@ -398,7 +445,7 @@ internal static partial class NativeInstall
         if (Exists(uninstall))
         {
             if (mode != "--uninstall-preserve-data") throw new IOException("Complete the interrupted native uninstall before upgrading");
-            return ContinueUninstall(name, target, data, codeRoot, uninstall);
+            return ContinueUninstall(name, target, data, codeRoot, dataRoot, uninstall, removeData);
         }
         var sid = VerifyMaintenanceService(name, target, data);
         VerifyMaintenanceRoot(target, sid, true);
@@ -407,10 +454,10 @@ internal static partial class NativeInstall
         string transaction = Path.Combine(codeRoot, id);
         PrivateDirectory(transaction);
 
-        if (mode == "--uninstall-preserve-data")
+        if (mode == "--uninstall-preserve-data" || mode == "--uninstall-remove-data")
         {
             WriteMaintenanceMarker(uninstall, id);
-            return ContinueUninstall(name, target, data, codeRoot, uninstall);
+            return ContinueUninstall(name, target, data, codeRoot, dataRoot, uninstall, removeData);
         }
 
         AdministrativeRoot(dataRoot);
@@ -435,6 +482,7 @@ internal static partial class NativeInstall
             StartHealthy(name, InstallBuild.CiFixture ? 45 : 240, Path.Combine(data, "service.log"));
             WriteMaintenanceMarker(Path.Combine(transaction, "ready"), "ready");
             ServiceStartup(name, "auto");
+            RegisterUninstall(program, common, name);
             File.Delete(active);
             Report(7);
             Console.WriteLine("Native upgrade verified. Original family data and bundle retained for recovery.");

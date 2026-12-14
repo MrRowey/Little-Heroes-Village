@@ -25,7 +25,8 @@ namespace LittleHeroesVillage.Setup
 #if INTEGRATED
             if (args.Length == 1 && args[0] == "--install-unsigned")
                 return InstallBuild.CiFixture ? NativeInstall.Execute(args) : ElevatedProgress.Run(args);
-            if (args.Length == 1 && NativeInstall.IsMaintenanceCommand(args[0]))
+            if ((args.Length == 1 && NativeInstall.IsMaintenanceCommand(args[0])) ||
+                (args.Length == 2 && args[0] == "--uninstall-remove-data" && args[1] == "--confirm-family-data-deletion"))
                 return NativeInstall.Execute(args);
             if (args.Length == 1 && args[0] == "--integration-test")
                 return IntegrationTest();

@@ -235,13 +235,95 @@ internal static partial class NativeInstall
         string file = Path.Combine(root, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N") + ".log");
         journal = new StreamWriter(new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
     }
+
+    private const string ArpKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LittleHeroesVillage";
+
+    private static string MaintenanceRoot(string common, string name)
+    {
+        return Path.Combine(common, name + "-maintenance");
+    }
+
+    private static string UninstallerPath(string common, string name)
+    {
+        return Path.Combine(MaintenanceRoot(common, name), "LhvUninstall.exe");
+    }
+
+    private static void ProtectUninstaller(string path)
+    {
+        var acl = new FileSecurity();
+        acl.SetAccessRuleProtection(true, false);
+        acl.SetOwner(Admin);
+        foreach (var sid in new[] { Admin, SystemSid })
+            acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
+                InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow));
+        File.SetAccessControl(path, acl);
+    }
+
+    private static void RegisterUninstall(string program, string common, string name)
+    {
+        string root = MaintenanceRoot(common, name);
+        AdministrativeRoot(root);
+        string uninstaller = UninstallerPath(common, name);
+        string source = Process.GetCurrentProcess().MainModule.FileName;
+        if (!File.Exists(source) || (File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Installer executable is unavailable for uninstall registration");
+        File.Copy(source, uninstaller, true);
+        ProtectUninstaller(uninstaller);
+        using (var key = Registry.LocalMachine.CreateSubKey(ArpKeyPath, true))
+        {
+            if (key == null) throw new IOException("Windows uninstall registration could not be opened");
+            string command = QuotePath(uninstaller) + " --uninstall-preserve-data";
+            key.SetValue("DisplayName", "Little Heroes Village", RegistryValueKind.String);
+            key.SetValue("DisplayVersion", InstallBuild.Version, RegistryValueKind.String);
+            key.SetValue("Publisher", "Little Heroes Village", RegistryValueKind.String);
+            key.SetValue("InstallLocation", Path.Combine(program, name), RegistryValueKind.String);
+            key.SetValue("UninstallString", command, RegistryValueKind.String);
+            key.SetValue("QuietUninstallString", command, RegistryValueKind.String);
+            key.SetValue("DisplayIcon", Path.Combine(program, name, "LhvService.exe"), RegistryValueKind.String);
+            key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+        }
+    }
+
+    private static void RemoveUninstallRegistration()
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(ArpKeyPath, true))
+        {
+            if (key == null) return;
+        }
+        Registry.LocalMachine.DeleteSubKeyTree(ArpKeyPath, false);
+    }
+
+    private static void ScheduleDirectoryRemoval(string path)
+    {
+        PlainParents(path);
+        string shell = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        string command = "/d /c ping.exe 127.0.0.1 -n 3 > nul & rmdir /s /q " + QuotePath(path);
+        var info = new ProcessStartInfo(shell, command) {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
+        };
+        using (var process = Process.Start(info)) { }
+    }
+
+    private static void ScheduleFileRemoval(string path)
+    {
+        PlainParents(path);
+        string shell = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        string command = "/d /c ping.exe 127.0.0.1 -n 3 > nul & del /f /q " + QuotePath(path);
+        var info = new ProcessStartInfo(shell, command) {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
+        };
+        using (var process = Process.Start(info)) { }
+    }
     private static int Main(string[] args) { return Execute(args); }
     internal static int Execute(string[] args)
     {
         currentStage = 1;
         try
         {
-            if (args.Length != 1 || (args[0] != "--install-unsigned" && !IsMaintenanceCommand(args[0]))) return 2;
+            bool purge = args.Length == 2 && args[0] == "--uninstall-remove-data" && args[1] == "--confirm-family-data-deletion";
+            if ((!purge && args.Length != 1) || (args.Length == 1 && args[0] != "--install-unsigned" && !IsMaintenanceCommand(args[0])) ||
+                (args.Length == 2 && !purge)) return 2;
             Report(1);
             if (!Elevated()) throw new IOException("Administrator approval required");
             // The CI build has a compile-time fixture name and ports. A release
@@ -260,7 +342,7 @@ internal static partial class NativeInstall
             {
             OpenJournal(program, name);
             Report(2);
-            if (IsMaintenanceCommand(args[0])) return Maintain(args[0], program, common, name);
+            if (IsMaintenanceCommand(args[0])) return Maintain(args[0], program, common, name, purge);
             string target = Path.Combine(program, name), data = Path.Combine(common, name);
             Fresh(name, target, data);
             foreach (var listener in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners())
@@ -293,6 +375,8 @@ internal static partial class NativeInstall
                 " -AcknowledgeUnsigned", target, 240000);
             Console.WriteLine("PASS: pinned payload staged and native service registered");
             if (InstallBuild.StartService) { Report(6); StartHealthy(name); Console.WriteLine("PASS: installed native service HTTP readiness verified"); }
+            RegisterUninstall(program, common, name);
+            Console.WriteLine("PASS: Windows Apps & Features uninstall registration created");
             Report(7);
             return 0;
             }

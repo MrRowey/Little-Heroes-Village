@@ -45,6 +45,13 @@ try {
     } while (!$monitorReady -and [DateTime]::UtcNow -lt $monitorDeadline)
     if (!$monitorReady) { throw 'Installed service did not load the protected LAN runtime' }
     Write-Host 'PASS: actual installed service loads the protected LAN policy monitor while fresh listeners stay on loopback'
+    $arp = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LittleHeroesVillage'
+    $arpValues = Get-ItemProperty -LiteralPath $arp -ErrorAction Stop
+    $uninstallMatch = [regex]::Match([string]$arpValues.UninstallString, '^"([^"]+)"\s+--uninstall-preserve-data$')
+    if ($arpValues.DisplayName -ne 'Little Heroes Village' -or $arpValues.DisplayVersion -ne '26.12.0' -or
+        !$uninstallMatch.Success -or !(Test-Path -LiteralPath $uninstallMatch.Groups[1].Value) -or
+        $arpValues.InstallLocation -ne $target) { throw 'Windows Apps & Features uninstall registration differs' }
+    Write-Host 'PASS: Windows Apps & Features registration points to the protected data-preserving uninstaller'
     & (Join-Path $PSScriptRoot 'windows-lan-settings-regression.ps1') -Name $name
     # Exercise the same HTTP contract used by the six-stage web wizard.
     # Only this CI-only, freshly installed fixture and fixed loopback port are used.

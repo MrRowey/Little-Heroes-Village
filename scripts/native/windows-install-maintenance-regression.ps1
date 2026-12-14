@@ -141,7 +141,27 @@ function Read-FixtureDataHashes([string]$SnapshotName) {
 
 Stop-Service -Name $Name
 $beforeUninstall = Read-FixtureDataHashes 'before-uninstall'
+$refusedPurge = & $installExe '--uninstall-remove-data' 2>&1
+if ($LASTEXITCODE -ne 2) { throw 'Unconfirmed family-data removal command was not refused' }
+Write-Host 'PASS: full family-data removal requires an explicit confirmation argument'
 Invoke-Maintenance $installExe '--uninstall-preserve-data' 0
 if ((Get-Service $Name -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $target)) { throw 'Native program or SCM registration remained after uninstall' }
 if ((Read-FixtureDataHashes 'after-uninstall') -cne $beforeUninstall) { throw 'Uninstall changed private credentials, database files or uploads' }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LittleHeroesVillage') { throw 'Apps & Features uninstall registration remained after uninstall' }
 Write-Host 'PASS: actual uninstall removes the SCM registration and program while preserving all private data hashes'
+$uninstaller = Join-Path $dataRecovery 'LhvUninstall.exe'
+if (!(Test-Path -LiteralPath $uninstaller)) { throw 'Data-preserving uninstaller was not retained for an explicit purge' }
+$purgeOutput = & $uninstaller '--uninstall-remove-data' '--confirm-family-data-deletion' 2>&1
+$purgeCode = $LASTEXITCODE
+$purgeOutput | Write-Host
+if ($purgeCode -ne 0) { throw "Confirmed family-data removal failed ($purgeCode)" }
+$purgeDeadline = [DateTime]::UtcNow.AddSeconds(20)
+do {
+    if (!(Test-Path -LiteralPath $dataRecovery)) { break }
+    Start-Sleep -Milliseconds 250
+} while ([DateTime]::UtcNow -lt $purgeDeadline)
+if ((Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $dataRecovery) -or (Test-Path -LiteralPath $programRecovery) -or
+    (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LittleHeroesVillage')) {
+    throw 'Confirmed family-data removal left protected installation state'
+}
+Write-Host 'PASS: explicit confirmed removal deletes retained family data, maintenance state and Apps & Features registration'
