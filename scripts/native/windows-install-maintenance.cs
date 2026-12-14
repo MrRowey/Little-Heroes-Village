@@ -17,7 +17,7 @@ internal static partial class NativeInstall
     internal static bool IsMaintenanceCommand(string mode)
     {
         return mode == "--upgrade-unsigned" || mode == "--recover-unsigned" ||
-            mode == "--uninstall-preserve-data" || mode == "--uninstall-remove-data";
+            mode == "--uninstall-preserve-data";
     }
 
     private static string QuotePath(string path) { return "\"" + path + "\""; }
