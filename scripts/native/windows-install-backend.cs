@@ -342,7 +342,7 @@ internal static partial class NativeInstall
             {
             OpenJournal(program, name);
             Report(2);
-            if (IsMaintenanceCommand(args[0])) return Maintain(args[0], program, common, name, purge);
+            if (purge || IsMaintenanceCommand(args[0])) return Maintain(args[0], program, common, name, purge);
             string target = Path.Combine(program, name), data = Path.Combine(common, name);
             Fresh(name, target, data);
             foreach (var listener in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners())
